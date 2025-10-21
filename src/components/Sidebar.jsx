@@ -15,6 +15,12 @@ const Sidebar = () => {
           </Link>
           <Link
             className="block py-2.5 px-4 rounded-lg hover:bg-green-700 transition duration-200"
+            to="/dashboard/portfolio"
+          >
+            <span className="text-gray-300 hover:text-white">Portfolio</span>
+          </Link>
+          <Link
+            className="block py-2.5 px-4 rounded-lg hover:bg-green-700 transition duration-200"
             to="/dashboard/operar"
           >
             <span className="text-gray-300 hover:text-white">Operaciones</span>

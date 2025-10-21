@@ -1,10 +1,28 @@
-from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, UniqueConstraint, Boolean
+from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, UniqueConstraint, Boolean, Text
 from sqlalchemy.orm import sessionmaker, relationship
 from sqlalchemy.orm import declarative_base
-from passlib.hash import bcrypt  
+from passlib.hash import bcrypt
+from dotenv import load_dotenv
+import os
+
+# Cargar variables de entorno
+load_dotenv()
+
+# Obtener configuración de la base de datos desde variables de entorno
+DB_HOST = os.getenv('DB_HOST', 'localhost')
+DB_PORT = os.getenv('DB_PORT', '3306')
+DB_USER = os.getenv('DB_USER', 'root')
+DB_PASSWORD = os.getenv('DB_PASSWORD', '')
+DB_NAME = os.getenv('DB_NAME', 'coinmerge')
+
+# Construir URL de conexión
+db_url = f'mysql+pymysql://{DB_USER}'
+if DB_PASSWORD:
+    db_url += f':{DB_PASSWORD}'
+db_url += f'@{DB_HOST}:{DB_PORT}/{DB_NAME}?charset=utf8mb4'
 
 # Crear un engine para la conexión a la base de datos
-engine = create_engine('mysql+pymysql://root@localhost:3306/coinmerge?charset=utf8mb4',
+engine = create_engine(db_url,
                        echo=True,
                        pool_size=10,
                        max_overflow=20)
@@ -44,14 +62,46 @@ class ApiCredential(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     exchange = Column(String(100), nullable=False)
-    api_key = Column(String(100), nullable=False)
-    api_secret = Column(String(100), nullable=False)
-    api_password = Column(String(100), nullable=True) 
+    # Campos encriptados (Text permite almacenar strings más largos)
+    api_key_encrypted = Column(Text, nullable=False)
+    api_secret_encrypted = Column(Text, nullable=False)
+    api_password_encrypted = Column(Text, nullable=True)
     user_id = Column(Integer, ForeignKey('user.id'))
     user = relationship('User', back_populates='api_credentials')
 
     def __repr__(self):
-        return f'ApiCredential for user {self.user.username}'
+        return f'ApiCredential for user {self.user.username} - Exchange: {self.exchange}'
+
+    def set_credentials(self, api_key: str, api_secret: str, api_password: str = None):
+        """
+        Encripta y almacena las credenciales de API.
+
+        Args:
+            api_key: API key en texto plano
+            api_secret: API secret en texto plano
+            api_password: API password en texto plano (opcional)
+        """
+        from crypto_utils import encrypt_api_credentials
+
+        encrypted = encrypt_api_credentials(api_key, api_secret, api_password)
+        self.api_key_encrypted = encrypted['api_key_encrypted']
+        self.api_secret_encrypted = encrypted['api_secret_encrypted']
+        self.api_password_encrypted = encrypted['api_password_encrypted']
+
+    def get_credentials(self) -> dict:
+        """
+        Desencripta y retorna las credenciales de API.
+
+        Returns:
+            Diccionario con las credenciales desencriptadas
+        """
+        from crypto_utils import decrypt_api_credentials
+
+        return decrypt_api_credentials(
+            self.api_key_encrypted,
+            self.api_secret_encrypted,
+            self.api_password_encrypted
+        )
 
 # Resto del código de la clase ApiCredential
 

@@ -11,6 +11,8 @@ import MainTrading from "./MainTrading";
 import Sidebar from "./Sidebar";
 import MainContent from "./ListaMonedas";
 import MainConectar from "./MainConectar";
+import PortfolioOverview from "./PortfolioOverview";
+import ColorModeToggle from "./ColorModeToggle";
 import logo from "../assets/logo120.png";
 import Cookies from "js-cookie";
 
@@ -70,7 +72,8 @@ const Dashboard = () => {
         <img src={logo} alt="Logo de CoinMerge" className="h-8 mr-2" />
         <h3 className="text-white font-semibold text-lg">CoinMerge</h3>
       </div>
-      <div className="flex items-center">
+      <div className="flex items-center gap-3">
+        <ColorModeToggle />
         <button className="relative z-10 block h-8 w-8 rounded-full overflow-hidden shadow focus:outline-none">
           <img
             className="h-full w-full object-cover"
@@ -94,6 +97,7 @@ const Dashboard = () => {
   const renderMainContent = () => (
     <Routes>
       <Route path="/" element={<MainInicio />} />
+      <Route path="/portfolio" element={<PortfolioOverview />} />
       <Route path="/mercado" element={<MainContent />} />
       <Route
         path="/operar"

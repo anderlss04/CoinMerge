@@ -4,6 +4,8 @@ from flask_login import LoginManager, login_user, UserMixin, login_required, log
 from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity, get_jwt
 from flask_cors import CORS, cross_origin
 from flask_caching import Cache
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 from bbdd import engine, Base, User, LoginCredential, ApiCredential, session
 from sqlalchemy.exc import OperationalError
 import ccxt
@@ -11,21 +13,43 @@ import requests
 from datetime import datetime, timedelta
 import pandas as pd
 from functools import wraps
+from dotenv import load_dotenv
+import os
+
+# Cargar variables de entorno
+load_dotenv()
 
 app = Flask(__name__)
-app.secret_key = 'sM5cAVU!@2ex*D^4m&^RV57@vwrT5o78j@&8VddEvQWrrHNj^bpidY6jqC9D'
+app.secret_key = os.getenv('SECRET_KEY', 'sM5cAVU!@2ex*D^4m&^RV57@vwrT5o78j@&8VddEvQWrrHNj^bpidY6jqC9D')
 # Configurar CORS
-CORS(app, resources={r"/*": {"origins": "*"}},
+cors_origins = os.getenv('CORS_ORIGINS', '*')
+CORS(app, resources={r"/*": {"origins": cors_origins}},
      allow_headers=["Content-Type", "Authorization"])
+
+# Configurar JWT
+app.config['JWT_SECRET_KEY'] = os.getenv('JWT_SECRET_KEY', app.secret_key)
+app.config['JWT_ACCESS_TOKEN_EXPIRES'] = timedelta(minutes=20)
 app.config['SQLALCHEMY_COMMIT_ON_TEARDOWN'] = True
+
+# Configurar cache
+app.config['CACHE_TYPE'] = os.getenv('CACHE_TYPE', 'simple')
+app.config['CACHE_DEFAULT_TIMEOUT'] = int(os.getenv('CACHE_DEFAULT_TIMEOUT', '300'))
+
+# Inicializar extensiones
 api = Api(app)
 jwt = JWTManager(app)
 cache = Cache(app)
+
+# Configurar rate limiting
+limiter = Limiter(
+    app=app,
+    key_func=get_remote_address,
+    default_limits=[os.getenv('RATE_LIMIT_DEFAULT', '100 per hour')],
+    storage_uri="memory://"
+)
+
 # Variable global para almacenar las instancias de exchanges conectados
 exchanges_conectados = {}
-
-
-app.config['JWT_ACCESS_TOKEN_EXPIRES'] = timedelta(minutes=20)
 
 # Almacenamiento de la última actividad de cada token
 last_activity = {}
@@ -84,35 +108,60 @@ class ConectarAExchange(Resource):
     @jwt_required()
     @update_last_activity
     def post(self, exchange):
-        data = request.get_json()
-        api_key = data['api_key']
-        secret_key = data['secret_key']
-        api_password = data.get('api_password', None)
+        try:
+            data = request.get_json()
+            api_key = data['api_key']
+            secret_key = data['secret_key']
+            api_password = data.get('api_password', None)
 
-        if api_password is None:
-            exchange_instance = getattr(ccxt, exchange)({
-                'apiKey': api_key,
-                'secret': secret_key,
-                'enableRateLimit': True,
+            # Crear instancia del exchange para validar las credenciales
+            if api_password is None:
+                exchange_instance = getattr(ccxt, exchange)({
+                    'apiKey': api_key,
+                    'secret': secret_key,
+                    'enableRateLimit': True,
+                })
+            else:
+                exchange_instance = getattr(ccxt, exchange)({
+                    'apiKey': api_key,
+                    'secret': secret_key,
+                    'password': api_password,
+                    'enableRateLimit': True,
+                })
+
+            # Almacenar la instancia del exchange conectado
+            exchanges_conectados[exchange] = exchange_instance
+
+            # Guardar las credenciales encriptadas en la base de datos
+            user_id = get_jwt_identity()
+
+            # Verificar si ya existe una credencial para este usuario y exchange
+            existing_credential = session.query(ApiCredential).filter_by(
+                user_id=user_id,
+                exchange=exchange
+            ).first()
+
+            if existing_credential:
+                # Actualizar credenciales existentes
+                existing_credential.set_credentials(api_key, secret_key, api_password)
+            else:
+                # Crear nueva credencial
+                api_credential = ApiCredential(user_id=user_id, exchange=exchange)
+                api_credential.set_credentials(api_key, secret_key, api_password)
+                session.add(api_credential)
+
+            session.commit()
+
+            return jsonify({
+                'mensaje': f'Se ha conectado al exchange {exchange} y se han guardado las credenciales de forma segura',
+                'exchange': exchange
             })
-        else:
-            exchange_instance = getattr(ccxt, exchange)({
-                'apiKey': api_key,
-                'secret': secret_key,
-                'password': api_password,
-                'enableRateLimit': True,
-            })
 
-        exchanges_conectados[exchange] = exchange_instance
-
-        # Guardar las credenciales de la API en la base de datos
-        user_id = get_jwt_identity()
-        api_credential = ApiCredential(user_id=user_id, exchange=exchange,
-                               api_key=api_key, api_secret=secret_key, api_password=api_password)
-        session.add(api_credential)
-        session.commit()
-
-        return jsonify({'mensaje': f'Se ha conectado al exchange {exchange} y se han guardado las credenciales en la base de datos'})
+        except Exception as e:
+            session.rollback()
+            return {
+                'mensaje': f'Error al conectar con el exchange: {str(e)}'
+            }, 400
 
 
 class ComprarCrypto(Resource):
@@ -337,6 +386,77 @@ class SesionIniciada(Resource):
         return {'mensaje': 'Sesión iniciada'}, 200
 
 
+class Portfolio(Resource):
+    """
+    Endpoint para obtener el resumen completo del portfolio del usuario.
+    """
+    @jwt_required()
+    @update_last_activity
+    @cache.cached(timeout=30)  # Cache de 30 segundos
+    def get(self):
+        try:
+            from portfolio_service import get_user_portfolio
+
+            user_id = get_jwt_identity()
+            portfolio_data = get_user_portfolio(user_id)
+
+            return jsonify(portfolio_data)
+
+        except Exception as e:
+            return {
+                'mensaje': f'Error al obtener portfolio: {str(e)}',
+                'error': True
+            }, 500
+
+
+class PortfolioBalance(Resource):
+    """
+    Endpoint para obtener solo los balances consolidados.
+    """
+    @jwt_required()
+    @update_last_activity
+    @cache.cached(timeout=30)
+    def get(self):
+        try:
+            from portfolio_service import PortfolioService
+
+            user_id = get_jwt_identity()
+            service = PortfolioService(user_id)
+            balance_data = service.get_total_balance()
+
+            return jsonify(balance_data)
+
+        except Exception as e:
+            return {
+                'mensaje': f'Error al obtener balance: {str(e)}',
+                'error': True
+            }, 500
+
+
+class PortfolioValue(Resource):
+    """
+    Endpoint para obtener el valor del portfolio en USD.
+    """
+    @jwt_required()
+    @update_last_activity
+    @cache.cached(timeout=30)
+    def get(self):
+        try:
+            from portfolio_service import PortfolioService
+
+            user_id = get_jwt_identity()
+            service = PortfolioService(user_id)
+            value_data = service.get_portfolio_value_in_usd()
+
+            return jsonify(value_data)
+
+        except Exception as e:
+            return {
+                'mensaje': f'Error al calcular valor del portfolio: {str(e)}',
+                'error': True
+            }, 500
+
+
 @app.route('/listado100', methods=['GET'])
 # Agrega la función de almacenamiento en caché con una duración de 5 minutos (300 segundos)
 @cache.cached(timeout=90)
@@ -388,6 +508,10 @@ api.add_resource(UsuarioInfo, '/usuario')
 api.add_resource(SesionIniciada, '/sesion_iniciada')
 api.add_resource(ListaCriptomonedas,
                  '/exchanges/<string:exchange>/listacriptomonedas')
+# Portfolio endpoints
+api.add_resource(Portfolio, '/portfolio')
+api.add_resource(PortfolioBalance, '/portfolio/balance')
+api.add_resource(PortfolioValue, '/portfolio/value')
 
 # Aquí se ejecuta el servidor
 if __name__ == '__main__':
